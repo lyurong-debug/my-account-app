@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>懒人记账 v1.0</title>
+    
+    <!-- PWA Meta Tags -->
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="懒人记账">
+    <link rel="apple-touch-icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='25' fill='%23F27D26'/><path d='M30 40h40v30H30z' fill='white'/></svg>">
+    
+    <!-- Manifest Data URI -->
+    <link rel="manifest" href="data:application/manifest+json,{'name':'懒人记账','short_name':'懒人记账','display':'standalone','start_url':'.','background_color':'%23F7F7F5','theme_color':'%23F27D26','icons':[{'src':'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><rect width=%22100%22 height=%22100%22 rx=%2225%22 fill=%22%23F27D26%22/><path d=%22M30 40h40v30H30z%22 fill=%22white%22/></svg>','sizes':'192x192','type':'image/svg+xml'}]}">
+
+    <!-- Domestic Friendly CDNs -->
+    <script src="https://cdn.staticfile.org/react/18.2.0/umd/react.production.min.js"></script>
+    <script src="https://cdn.staticfile.org/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+    <script src="https://cdn.staticfile.org/lucide/0.263.0/lucide.min.js"></script>
+    <script src="https://cdn.staticfile.org/tailwind-css/2.2.19/tailwind.min.js"></script>
+
+    <style>
+        :root {
+            --bg: #F7F7F5;
+            --accent: #F27D26;
+            --text: #37352F;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            margin: 0;
+            padding: 0;
+            -webkit-font-smoothing: antialiased;
+            overflow: hidden;
+            user-select: none;
+        }
+        .safe-top { padding-top: env(safe-area-inset-top); }
+        .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+        
+        /* Large touch targets for iPhone */
+        button, input {
+            min-height: 44px;
+        }
+        
+        .glass {
+            background: rgba(255, 255, 255, 0.8);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+        }
+
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        
+        @keyframes pop {
+            0% { transform: scale(0.95); opacity: 0; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+        .animate-pop { animation: pop 0.2s ease-out; }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+
+    <script>
+        // --- Service Worker for Offline PWA ---
+        const swCode = `
+            const CACHE_NAME = 'lazy-book-v1.0';
+            self.addEventListener('install', (e) => {
+                e.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(['./'])));
+            });
+            self.addEventListener('fetch', (e) => {
+                e.respondWith(caches.match(e.request).then(res => res || fetch(e.request)));
+            });
+        `;
+        const blob = new Blob([swCode], { type: 'application/javascript' });
+        const swUrl = URL.createObjectURL(blob);
+        if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.register(swUrl).catch(() => {});
+        }
+
+        // --- React App ---
+        const { useState, useEffect, useMemo, useRef } = React;
+        const e = React.createElement;
+
+        function App() {
+            const [activeTab, setActiveTab] = useState('chat');
+            const [transactions, setTransactions] = useState(() => JSON.parse(localStorage.getItem('book_tx_v1') || '[]'));
+            const [messages, setMessages] = useState(() => JSON.parse(localStorage.getItem('book_msgs_v1') || '[{"id":1,"text":"欢迎使用懒人记账 v1.0！\\n\\n你可以直接输入：\\n“午饭30元”\\n“打车花了50”","sender":"ai"}]'));
+            const [inputText, setInputText] = useState('');
+            const [apiConfig, setApiConfig] = useState(() => JSON.parse(localStorage.getItem('book_api_v1') || '{"provider":"deepseek","key":""}'));
+            const [showSettings, setShowSettings] = useState(false);
+            const [isGenerating, setIsGenerating] = useState(false);
+
+            const scrollRef = useRef(null);
+
+            // Persistence
+            useEffect(() => localStorage.setItem('book_tx_v1', JSON.stringify(transactions)), [transactions]);
+            useEffect(() => localStorage.setItem('book_msgs_v1', JSON.stringify(messages)), [messages]);
+            useEffect(() => localStorage.setItem('book_api_v1', JSON.stringify(apiConfig)), [apiConfig]);
+
+            useEffect(() => {
+                if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+            }, [messages]);
+
+            const handleSend = async () => {
+                if (!inputText.trim() || isGenerating) return;
+                
+                const userMsg = { id: Date.now(), text: inputText, sender: 'user' };
+                setMessages(prev => [...prev, userMsg]);
+                setInputText('');
+
+                // Simple Regex Fallback if no API Key
+                if (!apiConfig.key) {
+                    const amountMatch = inputText.match(/(\d+(\.\d+)?)/);
+                    if (amountMatch) {
+                        const amount = parseFloat(amountMatch[0]);
+                        const category = "其他";
+                        const newTx = { id: Date.now()+1, amount, category, description: inputText, date: new Date().toISOString() };
+                        setTransactions(prev => [newTx, ...prev]);
+                        setMessages(prev => [...prev, { id: Date.now()+2, text: `已为您记下一笔：${amount}元。建议在设置中配置 API Key 以获得更智能的分类。`, sender: 'ai' }]);
+                    } else {
+                        setMessages(prev => [...prev, { id: Date.now()+2, text: "没听清金额呢，请再说一次，例如“吃饭20元”。", sender: 'ai' }]);
+                    }
+                    return;
+                }
+
+                // AI Parsing
+                setIsGenerating(true);
+                try {
+                    const prompt = `你是一个记账助手。解析: "${inputText}"。返回纯JSON: {"amount":数字,"category":"餐饮/交通/购物/娱乐/居家/医疗/教育/人情/其他","description":"备注","reply":"已记入..."}`;
+                    let aiRaw = "";
+                    
+                    if (apiConfig.provider === 'gemini') {
+                        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiConfig.key}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+                        });
+                        const data = await res.json();
+                        aiRaw = data.candidates[0].content.parts[0].text;
+                    } else {
+                        const res = await fetch('https://api.deepseek.com/chat/completions', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiConfig.key}` },
+                            body: JSON.stringify({
+                                model: "deepseek-chat",
+                                messages: [{ role: "user", content: prompt }],
+                                response_format: { type: "json_object" }
+                            })
+                        });
+                        const data = await res.json();
+                        aiRaw = data.choices[0].message.content;
+                    }
+
+                    const result = JSON.parse(aiRaw.match(/\{.*\}/s)[0]);
+                    setTransactions(prev => [{
+                        id: Date.now(),
+                        amount: result.amount,
+                        category: result.category,
+                        description: result.description,
+                        date: new Date().toISOString()
+                    }, ...prev]);
+                    setMessages(prev => [...prev, { id: Date.now()+2, text: result.reply, sender: 'ai' }]);
+                } catch (err) {
+                    setMessages(prev => [...prev, { id: Date.now()+2, text: "❌ 解析失败，请检查 API Key 或网络。", sender: 'ai' }]);
+                } finally {
+                    setIsGenerating(false);
+                }
+            };
+
+            const total = useMemo(() => transactions.reduce((s, t) => s + t.amount, 0), [transactions]);
+
+            return e('div', { className: 'flex flex-col h-screen max-w-md mx-auto relative bg-[#F7F7F5] border-x border-gray-100 shadow-2xl' },
+                // Header with Version
+                e('header', { className: 'glass p-4 flex justify-between items-center safe-top border-b border-gray-100 sticky top-0 z-30' },
+                    e('div', { className: 'flex flex-col' },
+                        e('div', { className: 'flex items-center gap-2' },
+                            e('div', { className: 'w-7 h-7 bg-[#F27D26] rounded-lg flex items-center justify-center text-white font-bold text-xs shadow-sm' }, '懒'),
+                            e('span', { className: 'font-bold text-sm tracking-tight' }, '懒人记账')
+                        ),
+                        e('span', { className: 'text-[9px] font-bold text-gray-300 mt-0.5 ml-9' }, 'v1.0')
+                    ),
+                    e('button', { onClick: () => setShowSettings(true), className: 'p-2 text-gray-400 active:scale-90 transition-transform' }, 
+                        e('i', { 'data-lucide': 'settings', className: 'w-6 h-6' })
+                    )
+                ),
+
+                // Main Content
+                e('main', { className: 'flex-1 overflow-y-auto pb-32 no-scrollbar', ref: scrollRef },
+                    activeTab === 'chat' ? (
+                        e('div', { className: 'p-5 space-y-5' },
+                            messages.map(m => e('div', { key: m.id, className: `flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'} animate-pop` },
+                                e('div', { className: `max-w-[85%] p-4 rounded-2xl text-[15px] leading-relaxed shadow-sm ${m.sender === 'user' ? 'bg-[#37352F] text-white rounded-tr-none' : 'bg-white border border-gray-100 rounded-tl-none'}` }, 
+                                    m.text.split('\n').map((line, i) => e('p', { key: i }, line))
+                                )
+                            ))
+                        )
+                    ) : (
+                        e('div', { className: 'p-6 space-y-6 animate-pop' },
+                            e('div', { className: 'bg-white p-8 rounded-3xl shadow-sm border border-gray-100 text-center' },
+                                e('p', { className: 'text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-2' }, '累计支出'),
+                                e('h2', { className: 'text-4xl font-bold text-[#37352F]' }, `¥${total.toFixed(2)}`)
+                            ),
+                            e('div', { className: 'space-y-4' },
+                                e('h3', { className: 'text-[10px] font-bold text-gray-400 uppercase tracking-widest px-1' }, '历史记录'),
+                                transactions.length === 0 ? e('p', { className: 'text-center text-gray-300 py-10 text-sm' }, '暂无记录') :
+                                transactions.map(t => e('div', { key: t.id, className: 'bg-white p-5 rounded-2xl flex justify-between items-center shadow-sm border border-gray-50 active:bg-gray-50 transition-colors' },
+                                    e('div', { className: 'flex items-center gap-4' },
+                                        e('div', { className: 'w-12 h-12 bg-gray-50 rounded-2xl flex items-center justify-center text-xl' }, t.category[0]),
+                                        e('div', null, 
+                                            e('p', { className: 'text-sm font-bold' }, t.category), 
+                                            e('p', { className: 'text-[11px] text-gray-400 mt-0.5' }, t.description || '无备注')
+                                        )
+                                    ),
+                                    e('p', { className: 'font-bold text-lg' }, `-¥${t.amount.toFixed(1)}`)
+                                ))
+                            )
+                        )
+                    )
+                ),
+
+                // Bottom Bar & Input
+                e('footer', { className: 'fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white/90 backdrop-blur-xl border-t border-gray-100 safe-bottom z-30' },
+                    activeTab === 'chat' && e('div', { className: 'p-4 flex gap-3' },
+                        e('input', { 
+                            className: 'flex-1 bg-gray-50 border border-gray-100 rounded-2xl px-5 py-4 text-[15px] outline-none focus:ring-2 focus:ring-orange-500/10 transition-all',
+                            placeholder: isGenerating ? 'AI 正在思考...' : '输入记账内容...',
+                            value: inputText,
+                            onChange: (e) => setInputText(e.target.value),
+                            onKeyPress: (e) => e.key === 'Enter' && handleSend(),
+                            disabled: isGenerating
+                        }),
+                        e('button', { onClick: handleSend, className: 'w-14 h-14 bg-[#37352F] text-white rounded-2xl flex items-center justify-center shadow-lg active:scale-90 transition-all' }, 
+                            e('i', { 'data-lucide': 'send', className: 'w-6 h-6' })
+                        )
+                    ),
+                    e('div', { className: 'flex justify-around py-3' },
+                        e('button', { onClick: () => setActiveTab('chat'), className: `flex flex-col items-center gap-1.5 px-8 py-1 transition-all ${activeTab === 'chat' ? 'text-[#37352F] scale-110' : 'text-gray-300'}` }, 
+                            e('i', { 'data-lucide': 'message-square', className: 'w-6 h-6' }), 
+                            e('span', { className: 'text-[10px] font-bold' }, '记账')
+                        ),
+                        e('button', { onClick: () => setActiveTab('stats'), className: `flex flex-col items-center gap-1.5 px-8 py-1 transition-all ${activeTab === 'stats' ? 'text-[#37352F] scale-110' : 'text-gray-300'}` }, 
+                            e('i', { 'data-lucide': 'bar-chart-3', className: 'w-6 h-6' }), 
+                            e('span', { className: 'text-[10px] font-bold' }, '账单')
+                        )
+                    )
+                ),
+
+                // Settings Modal
+                showSettings && e('div', { className: 'fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-6' },
+                    e('div', { className: 'bg-white w-full rounded-3xl p-8 shadow-2xl animate-pop' },
+                        e('h3', { className: 'text-xl font-bold mb-6 text-[#37352F]' }, '便携版设置'),
+                        e('div', { className: 'space-y-5' },
+                            e('div', null,
+                                e('label', { className: 'text-[10px] font-bold text-gray-400 uppercase mb-2 block tracking-widest' }, 'AI 服务商'),
+                                e('div', { className: 'flex gap-2' },
+                                    ['gemini', 'deepseek'].map(p => e('button', { 
+                                        key: p,
+                                        onClick: () => setApiConfig(prev => ({...prev, provider: p})),
+                                        className: `flex-1 py-3 rounded-xl text-xs font-bold border transition-all ${apiConfig.provider === p ? 'bg-[#37352F] text-white border-[#37352F]' : 'text-gray-400 border-gray-100'}`
+                                    }, p.toUpperCase()))
+                                )
+                            ),
+                            e('div', null,
+                                e('label', { className: 'text-[10px] font-bold text-gray-400 uppercase mb-2 block tracking-widest' }, 'API Key'),
+                                e('input', { 
+                                    type: 'password',
+                                    placeholder: '输入您的 Key',
+                                    className: 'w-full bg-gray-50 border border-gray-100 rounded-xl p-4 text-sm outline-none',
+                                    value: apiConfig.key,
+                                    onChange: (e) => setApiConfig(prev => ({...prev, key: e.target.value}))
+                                })
+                            ),
+                            e('div', { className: 'flex gap-3 pt-4' },
+                                e('button', { onClick: () => { if(confirm('确定清空吗？')) { localStorage.clear(); window.location.reload(); } }, className: 'flex-1 py-4 bg-red-50 text-red-600 rounded-2xl text-xs font-bold' }, '清空数据'),
+                                e('button', { onClick: () => setShowSettings(false), className: 'flex-1 py-4 bg-[#37352F] text-white rounded-2xl text-xs font-bold shadow-lg' }, '完成')
+                            )
+                        )
+                    )
+                )
+            );
+        }
+
+        // Init and Render
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(e(App));
+        
+        // Lucide Icon Refresh
+        setInterval(() => lucide.createIcons(), 500);
+    </script>
+</body>
+</html>
